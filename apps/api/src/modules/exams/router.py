@@ -213,8 +213,9 @@ async def list_exam_hub(
     db: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN, UserRole.TEACHER))],
     tab: str | None = Query(None, pattern="^(upcoming|live|completed|pending|all)$"),
+    kind: str | None = Query(None, pattern="^(written|online|all)$"),
 ):
-    return await ExamHubService(db).list_hub(_sid(user), tab=tab)
+    return await ExamHubService(db).list_hub(_sid(user), tab=tab, kind=kind)
 
 
 @router.post("/hub/schedule", response_model=ExamHubScheduleOut, status_code=201)

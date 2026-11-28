@@ -75,6 +75,7 @@ class AttendanceStatus(StrEnum):
     LATE = "LATE"
     EXCUSED = "EXCUSED"
     HALF_DAY = "HALF_DAY"
+    LEAVE = "LEAVE"
 
 
 class LeaveRequestStatus(StrEnum):

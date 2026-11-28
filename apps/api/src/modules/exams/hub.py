@@ -166,18 +166,29 @@ class ExamHubService:
             max_marks=float(test.total_points or 0) or None,
         )
 
-    async def list_hub(self, school_id: UUID, *, tab: str | None = None) -> ExamHubListOut:
+    async def list_hub(self, school_id: UUID, *, tab: str | None = None, kind: str | None = None) -> ExamHubListOut:
+        """List written exams and online tests; ``kind`` limits the items and the tab counts to one type."""
         now = _utcnow()
+        want_written = kind in (None, "all", "written")
+        want_online = kind in (None, "all", "online")
         exams = (
-            await self.db.execute(
-                select(Exam).where(Exam.school_id == school_id).order_by(Exam.starts_on.desc().nullslast(), Exam.created_at.desc())
-            )
-        ).scalars().all()
+            (
+                await self.db.execute(
+                    select(Exam).where(Exam.school_id == school_id).order_by(Exam.starts_on.desc().nullslast(), Exam.created_at.desc())
+                )
+            ).scalars().all()
+            if want_written
+            else []
+        )
         tests = (
-            await self.db.execute(
-                select(OnlineTest).where(OnlineTest.school_id == school_id).order_by(OnlineTest.opens_at.desc().nullslast(), OnlineTest.created_at.desc())
-            )
-        ).scalars().all()
+            (
+                await self.db.execute(
+                    select(OnlineTest).where(OnlineTest.school_id == school_id).order_by(OnlineTest.opens_at.desc().nullslast(), OnlineTest.created_at.desc())
+                )
+            ).scalars().all()
+            if want_online
+            else []
+        )
         items: list[ExamHubItemOut] = []
         for exam in exams:
             items.append(await self._written_item(exam, now))
