@@ -17,6 +17,8 @@ class AttendanceMarkRequest(BaseModel):
     class_id: UUID
     attended_on: date
     marks: list[AttendanceMarkItem] = Field(min_length=1)
+    # Why a past day was changed; stored on each audit row the save creates.
+    edit_reason: str | None = Field(default=None, max_length=500)
 
 
 class AttendanceOut(BaseModel):
@@ -50,6 +52,12 @@ class RosterStudentOut(BaseModel):
     attendance_id: UUID | None = None
     arrival_time: time | None = None
     reason: str | None = None
+    marked_by_name: str | None = None
+    marked_by_role: str | None = None
+    marked_at: datetime | None = None
+    last_modified_by_name: str | None = None
+    last_modified_by_role: str | None = None
+    last_modified_at: datetime | None = None
 
 
 class AttendanceSummaryOut(BaseModel):
@@ -58,6 +66,7 @@ class AttendanceSummaryOut(BaseModel):
     late: int
     excused: int
     half_day: int = 0
+    leave: int = 0
     unmarked: int
     total: int
     rate_percent: float | None = None
@@ -71,8 +80,9 @@ class MonthlyStatsOut(BaseModel):
     late: int
     excused: int
     half_day: int
+    leave: int = 0
     total_marked: int
-    rate_percent: float
+    rate_percent: float | None = None
     days: list[AttendanceOut]
 
 
@@ -86,6 +96,8 @@ class AuditLogOut(BaseModel):
     to_status: str
     changed_by: UUID | None
     changed_by_name: str | None = None
+    changed_by_role: str | None = None
+    class_name: str | None = None
     reason: str | None
     leave_request_id: UUID | None
     created_at: datetime
@@ -163,8 +175,9 @@ class OverviewOut(BaseModel):
     late: int
     excused: int
     half_day: int
+    leave: int = 0
     total: int
-    rate_percent: float
+    rate_percent: float | None = None
     low_classes: list[ClassLowAttendanceOut]
 
 
@@ -177,6 +190,7 @@ class StudentRateOut(BaseModel):
     late: int
     excused: int
     half_day: int
+    leave: int = 0
     total: int
     rate_percent: float
 
@@ -189,6 +203,7 @@ class ClassRateOut(BaseModel):
     late: int
     excused: int
     half_day: int
+    leave: int = 0
     total: int
     rate_percent: float
 
@@ -222,3 +237,40 @@ class AlertOut(BaseModel):
     class_name: str | None
     message: str
     value: float | int
+
+
+class DailyRateOut(BaseModel):
+    """One school day's counts for a class (or the whole school)."""
+
+    attended_on: date
+    present: int = 0
+    absent: int = 0
+    late: int = 0
+    excused: int = 0
+    half_day: int = 0
+    leave: int = 0
+    total: int = 0
+    rate_percent: float | None = None
+
+
+class ClassDayStatusOut(BaseModel):
+    """Whether a class has been marked on a day, by whom, and its counts."""
+
+    class_id: UUID
+    class_name: str
+    attended_on: date
+    enrolled: int
+    marked: int
+    present: int = 0
+    absent: int = 0
+    late: int = 0
+    excused: int = 0
+    half_day: int = 0
+    leave: int = 0
+    rate_percent: float | None = None
+    marked_by_name: str | None = None
+    marked_by_role: str | None = None
+    marked_at: datetime | None = None
+    last_modified_by_name: str | None = None
+    last_modified_by_role: str | None = None
+    last_modified_at: datetime | None = None

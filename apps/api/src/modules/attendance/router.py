@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies import CurrentUser, require_roles
 from src.modules.access.deps import require_permission
 from src.core.database import get_db
-from src.core.exceptions import ForbiddenError
+from src.core.exceptions import AppError, ForbiddenError
 from src.modules.attendance.permissions import READ_ROLES, WRITE_ROLES
 from src.modules.attendance.schemas import (
     AlertOut,
@@ -19,7 +19,9 @@ from src.modules.attendance.schemas import (
     AttendanceSummaryOut,
     AuditLogOut,
     ChildOut,
+    ClassDayStatusOut,
     ClassRateOut,
+    DailyRateOut,
     LeaveDecisionRequest,
     LeaveRequestCreate,
     LeaveRequestOut,
@@ -136,7 +138,7 @@ async def report_students(
         ]
         filename = f"late-report-{date_from}-{date_to}.csv"
     else:
-        columns = ["student", "class", "present", "absent", "late", "excused", "half_day", "total", "rate_percent"]
+        columns = ["student", "class", "present", "absent", "late", "leave", "excused", "half_day", "total", "rate_percent"]
         data = [
             {
                 "student": r.student_name,
@@ -144,6 +146,7 @@ async def report_students(
                 "present": r.present,
                 "absent": r.absent,
                 "late": r.late,
+                "leave": r.leave,
                 "excused": r.excused,
                 "half_day": r.half_day,
                 "total": r.total,
@@ -170,13 +173,14 @@ async def report_classes(
     rows = await AttendanceService(db).report_classes(school_id=_sid(user), date_from=date_from, date_to=date_to)
     if (format or "").lower() != "csv":
         return rows
-    columns = ["class", "present", "absent", "late", "excused", "half_day", "total", "rate_percent"]
+    columns = ["class", "present", "absent", "late", "leave", "excused", "half_day", "total", "rate_percent"]
     data = [
         {
             "class": r.class_name,
             "present": r.present,
             "absent": r.absent,
             "late": r.late,
+            "leave": r.leave,
             "excused": r.excused,
             "half_day": r.half_day,
             "total": r.total,
@@ -189,6 +193,72 @@ async def report_classes(
         content=rows_to_csv(data, columns),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/reports/daily", response_model=list[DailyRateOut])
+async def report_daily(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN, UserRole.TEACHER))],
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    class_id: UUID | None = Query(None),
+    format: str | None = Query(default=None, description="When set to 'csv', returns a CSV download."),
+):
+    """Attendance per school day (trend and calendar), for one class or the whole school."""
+    if date_to < date_from:
+        raise AppError("date_to must be on or after date_from", status_code=422)
+    if (date_to - date_from).days > 400:
+        raise AppError("Pick a range of 400 days or less", status_code=422)
+    rows = await AttendanceService(db).daily_report(
+        school_id=_sid(user), date_from=date_from, date_to=date_to, class_id=class_id
+    )
+    if (format or "").lower() != "csv":
+        return rows
+    columns = ["date", "present", "absent", "late", "leave", "excused", "half_day", "total", "rate_percent"]
+    data = [
+        {
+            "date": r.attended_on.isoformat(),
+            "present": r.present,
+            "absent": r.absent,
+            "late": r.late,
+            "leave": r.leave,
+            "excused": r.excused,
+            "half_day": r.half_day,
+            "total": r.total,
+            "rate_percent": r.rate_percent if r.rate_percent is not None else "",
+        }
+        for r in rows
+    ]
+    return Response(
+        content=rows_to_csv(data, columns),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="attendance-daily-{date_from}-{date_to}.csv"'},
+    )
+
+
+@router.get("/classes/status", response_model=list[ClassDayStatusOut])
+async def class_day_status(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN, UserRole.TEACHER))],
+    attended_on: date = Query(default_factory=date.today),
+):
+    """Which classes are marked for a day, and whether a teacher or an admin marked them."""
+    return await AttendanceService(db).class_day_status(school_id=_sid(user), attended_on=attended_on)
+
+
+@router.get("/audit", response_model=list[AuditLogOut])
+async def class_audit(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    class_id: UUID | None = Query(None),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    limit: int = Query(200, ge=1, le=500),
+):
+    """Audit trail of attendance changes for a class (or the school), newest first."""
+    return await AttendanceService(db).audit_for_class(
+        school_id=_sid(user), class_id=class_id, date_from=date_from, date_to=date_to, limit=limit
     )
 
 
