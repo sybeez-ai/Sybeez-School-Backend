@@ -1,0 +1,47 @@
+# Sybeez School public edge (replaces the ALB). Deployed to /etc/caddy/Caddyfile on the
+# t4g.nano edge instance. Certificates come from Let's Encrypt via Route 53 DNS-01, so they
+# can be issued before DNS points here.
+#
+# Upstreams are the ECS tasks, found through Cloud Map private DNS (school.internal).
+# When the platform is asleep (no tasks) or still starting (connection refused), Caddy
+# itself returns 502/503 and handle_errors forwards the request to the wake-page Lambda
+# function URL, which shows the "waking up" page and starts the platform.
+{
+	acme_dns route53
+	servers {
+		timeouts {
+			read_header 30s
+			idle 5m
+		}
+	}
+}
+
+(backend) {
+	reverse_proxy {
+		dynamic a {args[0]} {args[1]} {
+			refresh 5s
+			resolvers 169.254.169.253
+			dial_timeout 2s
+		}
+		lb_try_duration 2s
+		lb_try_interval 250ms
+		fail_duration 5s
+		flush_interval -1
+		transport http {
+			dial_timeout 2s
+		}
+	}
+	handle_errors 502 503 504 {
+		reverse_proxy {$WAKE_URL} {
+			header_up Host {upstream_hostport}
+		}
+	}
+}
+
+api.school.sybeez.ai {
+	import backend api.school.internal 8000
+}
+
+ai.school.sybeez.ai {
+	import backend ai.school.internal 8001
+}

@@ -22,7 +22,11 @@ def _h(d, k):
     return ""
 
 def handler(event, context):
-    headers = event.get("headers") or {}; path = event.get("path", "/")
+    # Works behind the ALB (event v1: path/httpMethod) and behind the Caddy edge via the
+    # Lambda function URL (event v2: rawPath/requestContext.http.method).
+    headers = event.get("headers") or {}
+    path = event.get("path") or event.get("rawPath") or "/"
+    method = event.get("httpMethod") or ((event.get("requestContext") or {}).get("http") or {}).get("method", "GET")
     origin = _h(headers, "origin"); referer = _h(headers, "referer")
     html = "text/html" in _h(headers, "accept") and _h(headers, "sec-fetch-mode") in ("navigate", "")
     user = (".sybeez.ai" in origin or ".sybeez.ai" in referer or origin.endswith("sybeez.ai")
@@ -40,7 +44,7 @@ def handler(event, context):
     print(json.dumps({"event": "wake_page_hit", "path": path, "user": user, "woke": woke}))
     cors = {"Access-Control-Allow-Origin": origin if origin.endswith("sybeez.ai") else "https://school.sybeez.ai",
             "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*", "Vary": "Origin"}
-    if event.get("httpMethod") == "OPTIONS":
+    if method == "OPTIONS":
         return {"statusCode": 204, "headers": cors, "body": "", "isBase64Encoded": False}
     base = {"Cache-Control": "no-store", "Retry-After": "30", **cors}
     if html:

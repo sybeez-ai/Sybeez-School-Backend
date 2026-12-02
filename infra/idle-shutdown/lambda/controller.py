@@ -7,7 +7,7 @@ interrupted wake is finished on the next pass (every 5 minutes, or immediately o
 States: RUNNING -> STOPPING -> STOPPED -> WAKING -> RUNNING.   Nothing is ever deleted
 except the temporary ALB "wake page" listener rule that this system itself creates.
 """
-import json, os, time, datetime, logging
+import json, os, time, datetime, logging, urllib.request
 import boto3
 from botocore.exceptions import ClientError
 
@@ -18,10 +18,15 @@ P = os.environ.get("PARAM_PREFIX", "/sybeez-school/idle-shutdown")
 CLUSTER = os.environ.get("ECS_CLUSTER", "sybeez-school-cluster")
 SERVICES = os.environ.get("ECS_SERVICES", "sybeez-school-api,sybeez-school-worker,sybeez-school-ai").split(",")
 DB_ID = os.environ.get("DB_INSTANCE", "sybeez-school-db")
-LISTENER_ARN = os.environ["LISTENER_ARN"]
-WAKE_TG_ARN = os.environ["WAKE_TG_ARN"]
-LB_DIM = os.environ["LB_DIM"]                      # app/sybeez-school-alb/974f...
-TG_DIMS = json.loads(os.environ["TG_DIMS"])        # ["targetgroup/sybeez-school-api-tg/..", ...]
+# EDGE_MODE=alb (original): wake page = ALB listener rule, API health = ALB target health.
+# EDGE_MODE=caddy: the Caddy edge falls back to the wake-page Lambda by itself whenever no
+# task answers, so there is no rule to toggle; API health = HTTPS GET of API_HEALTH_URL.
+EDGE_MODE = os.environ.get("EDGE_MODE", "alb").strip().lower()
+API_HEALTH_URL = os.environ.get("API_HEALTH_URL", "https://api.school.sybeez.ai/health")
+LISTENER_ARN = os.environ.get("LISTENER_ARN", "")
+WAKE_TG_ARN = os.environ.get("WAKE_TG_ARN", "")
+LB_DIM = os.environ.get("LB_DIM", "")              # app/sybeez-school-alb/974f...
+TG_DIMS = json.loads(os.environ.get("TG_DIMS", "[]"))  # ["targetgroup/sybeez-school-api-tg/..", ...]
 CF_DIST_IDS = [x for x in os.environ.get("CF_DIST_IDS", "").split(",") if x]
 QUEUE_URL = os.environ.get("QUEUE_URL", "")
 TOPIC_ARN = os.environ.get("TOPIC_ARN", "")
@@ -136,7 +141,7 @@ def activity(window_min):
     total = sum(detail.values())
     info = {}
     try:
-        for tg in TG_DIMS:
+        for tg in (TG_DIMS if LB_DIM else []):
             info["info_alb:" + tg.split("/")[1]] = _sum_metric(cw, "AWS/ApplicationELB", "RequestCount",
                 [{"Name": "LoadBalancer", "Value": LB_DIM}, {"Name": "TargetGroup", "Value": tg}], start, end)
         for d in CF_DIST_IDS:
@@ -168,15 +173,21 @@ OFF_COND = [{"Field": "http-header", "HttpHeaderConfig": {"HttpHeaderName": "X-S
 ON_COND = [{"Field": "path-pattern", "Values": ["/*"]}]
 
 def set_flag(sleeping):
+    """Set the CloudFront KVS "sleeping" flag. KVS API calls cost $1 per 1,000, and every
+    pass used to make one, so the last value written is cached in SSM ({P}/cf-flag, free)
+    and KVS is only touched when the flag actually changes (or the cache is missing)."""
     if not KVS_ARN: return
+    val = "true" if sleeping else "false"
     try:
+        if get_param("cf-flag", "") == val: return
         kv = boto3.client("cloudfront-keyvaluestore", region_name="us-east-1")
-        val = "true" if sleeping else "false"
         try:
-            if kv.get_key(KvsARN=KVS_ARN, Key="sleeping")["Value"] == val: return
+            if kv.get_key(KvsARN=KVS_ARN, Key="sleeping")["Value"] == val:
+                put_param("cf-flag", val); return
         except ClientError: pass
         etag = kv.describe_key_value_store(KvsARN=KVS_ARN)["ETag"]
         kv.put_key(KvsARN=KVS_ARN, Key="sleeping", Value=val, IfMatch=etag)
+        put_param("cf-flag", val)
         jlog("cf_flag_set", sleeping=val)
     except Exception as e: jlog("cf_flag_error", err=str(e))
 
@@ -188,6 +199,7 @@ def _wake_rule():
     return None
 
 def ensure_wake_rule():
+    if EDGE_MODE == "caddy": set_flag(True); return
     r = _wake_rule()
     if r == "CONFLICT": raise RuntimeError("priority taken by a non-wake rule; refusing to touch it")
     if r is None:
@@ -200,6 +212,7 @@ def ensure_wake_rule():
     set_flag(True)
 
 def remove_wake_rule():
+    if EDGE_MODE == "caddy": set_flag(False); return
     r = _wake_rule()
     if r and r != "CONFLICT" and any(c.get("Field") == "path-pattern" for c in r["Conditions"]):
         elb.modify_rule(RuleArn=r["RuleArn"], Conditions=OFF_COND); jlog("wake_rule_disabled")
@@ -265,12 +278,19 @@ def advance_wake(deadline):
         ss = ecs_state()
         return all(ss[n]["runningCount"] >= min(1, int(oc.get(n, 1))) for n in ss)
     if not wait_until(healthy, deadline - 5): return False
-    # API must be answering through the ALB target group before we drop the wake page.
-    tg_api = [t for t in TG_DIMS if "api" in t][0]
-    tg_arn = [t["TargetGroupArn"] for t in elb.describe_target_groups()["TargetGroups"] if t["TargetGroupName"] == tg_api.split("/")[1]][0]
-    def api_healthy():
-        h = elb.describe_target_health(TargetGroupArn=tg_arn)["TargetHealthDescriptions"]
-        return any(x["TargetHealth"]["State"] == "healthy" for x in h)
+    # API must be answering through the public edge before we drop the wake page.
+    if EDGE_MODE == "caddy":
+        def api_healthy():
+            try:
+                with urllib.request.urlopen(urllib.request.Request(API_HEALTH_URL, headers={"User-Agent": "sybeez-idle-controller"}), timeout=10) as r:
+                    return r.status == 200 and json.loads(r.read() or b"{}").get("status") in ("ok", "degraded")
+            except Exception: return False
+    else:
+        tg_api = [t for t in TG_DIMS if "api" in t][0]
+        tg_arn = [t["TargetGroupArn"] for t in elb.describe_target_groups()["TargetGroups"] if t["TargetGroupName"] == tg_api.split("/")[1]][0]
+        def api_healthy():
+            h = elb.describe_target_health(TargetGroupArn=tg_arn)["TargetHealthDescriptions"]
+            return any(x["TargetHealth"]["State"] == "healthy" for x in h)
     if not wait_until(api_healthy, deadline - 2): return False
     remove_wake_rule()
     return True
