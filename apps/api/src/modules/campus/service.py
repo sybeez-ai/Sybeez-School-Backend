@@ -169,6 +169,7 @@ class CampusService:
         if fine_amount and fine_amount > 0:
             self.db.add(LibraryFine(id=uuid4(), school_id=user.school_id, loan_id=loan.id, amount=_money(fine_amount), status="OPEN"))
         await self.db.flush()
+        await self.db.refresh(loan)
         return _dump(loan)
 
     async def fines(self, user: CurrentUser) -> list[dict]:
@@ -198,6 +199,7 @@ class CampusService:
             raise NotFoundError("Fine not found")
         row.status = status
         await self.db.flush()
+        await self.db.refresh(row)
         return _dump(row)
 
     async def _visible_section(self, user: CurrentUser, model, order):

@@ -10,6 +10,7 @@ from src.core.exceptions import AppError, ForbiddenError, NotFoundError
 from src.modules.access.scope import restrict_student_rows
 from src.shared.listing import fetch_page
 from src.shared.pagination import PageParams
+from src.shared.utils import format_class_label
 from src.db.models import (
     Attendance,
     AttendanceAuditLog,
@@ -18,6 +19,7 @@ from src.db.models import (
     Enrollment,
     LeaveRequest,
     Parent,
+    SchoolMembership,
     Student,
     StudentParent,
     Teacher,
@@ -35,8 +37,10 @@ from src.modules.attendance.schemas import (
     AttendanceSummaryOut,
     AuditLogOut,
     ChildOut,
+    ClassDayStatusOut,
     ClassLowAttendanceOut,
     ClassRateOut,
+    DailyRateOut,
     LeaveDecisionRequest,
     LeaveRequestCreate,
     LeaveRequestOut,
@@ -62,12 +66,62 @@ def _rate(present_like: int, total: int) -> float:
 
 
 def _present_like(status: str) -> bool:
+    # Leave and excused days are authorised, so they do not lower the attendance rate.
     return status in {
         AttendanceStatus.PRESENT.value,
         AttendanceStatus.LATE.value,
         AttendanceStatus.EXCUSED.value,
         AttendanceStatus.HALF_DAY.value,
+        AttendanceStatus.LEAVE.value,
     }
+
+
+_STATUS_KEYS = {
+    AttendanceStatus.PRESENT.value: "present",
+    AttendanceStatus.ABSENT.value: "absent",
+    AttendanceStatus.LATE.value: "late",
+    AttendanceStatus.EXCUSED.value: "excused",
+    AttendanceStatus.HALF_DAY.value: "half_day",
+    AttendanceStatus.LEAVE.value: "leave",
+}
+
+
+def count_statuses(statuses) -> dict:
+    """Count marked statuses; ``total`` is the number of marked rows and ``rate_percent`` the present-like share."""
+    counts = {key: 0 for key in _STATUS_KEYS.values()}
+    total = 0
+    present_like = 0
+    for status in statuses:
+        key = _STATUS_KEYS.get(status or "")
+        if key is None:
+            continue
+        counts[key] += 1
+        total += 1
+        if _present_like(status):
+            present_like += 1
+    counts["total"] = total
+    counts["rate_percent"] = _rate(present_like, total) if total else None
+    return counts
+
+
+def summarize_daily(rows) -> list[DailyRateOut]:
+    """Group ``(attended_on, status)`` pairs into one row per day, oldest first."""
+    by_day: dict[date, list[str]] = {}
+    for attended_on, status in rows:
+        by_day.setdefault(attended_on, []).append(status)
+    return [DailyRateOut(attended_on=day, **count_statuses(by_day[day])) for day in sorted(by_day)]
+
+
+_ROLE_PRIORITY = (UserRole.SCHOOL_ADMIN.value, UserRole.TEACHER.value)
+
+
+def pick_marker_role(roles) -> str | None:
+    """The role to show for whoever marked attendance: school admin first, then teacher."""
+    found = {r for r in roles if r}
+    for role in _ROLE_PRIORITY:
+        if role in found:
+            return role
+    return sorted(found)[0] if found else None
 
 
 class AttendanceService:
@@ -92,7 +146,7 @@ class AttendanceService:
         if not class_id:
             return None
         classroom = await self.db.get(ClassRoom, class_id)
-        return classroom.name if classroom else None
+        return format_class_label(classroom.name, classroom.section) if classroom else None
 
     async def _active_class_for_student(
         self, school_id: UUID, student_id: UUID
@@ -238,16 +292,18 @@ class AttendanceService:
         late = sum(1 for s in statuses if s == AttendanceStatus.LATE.value)
         excused = sum(1 for s in statuses if s == AttendanceStatus.EXCUSED.value)
         half_day = sum(1 for s in statuses if s == AttendanceStatus.HALF_DAY.value)
+        leave = sum(1 for s in statuses if s == AttendanceStatus.LEAVE.value)
         unmarked = sum(1 for s in statuses if s is None)
         total = len(statuses)
         marked = total - unmarked
-        present_like = present + late + excused + half_day
+        present_like = present + late + excused + half_day + leave
         return AttendanceSummaryOut(
             present=present,
             absent=absent,
             late=late,
             excused=excused,
             half_day=half_day,
+            leave=leave,
             unmarked=unmarked,
             total=total,
             rate_percent=_rate(present_like, marked) if marked else None,
@@ -287,6 +343,7 @@ class AttendanceService:
             )
         }
 
+        people = _PeopleCache(self, school_id)
         roster: list[RosterStudentOut] = []
         for enr in enrollments:
             student = await self.db.get(Student, enr.student_id)
@@ -294,6 +351,8 @@ class AttendanceService:
                 continue
             user = await self.db.get(User, student.user_id)
             att = existing.get(student.id)
+            marker = await people.get(att.marked_by) if att else (None, None)
+            editor = await people.get(att.last_modified_by) if att else (None, None)
             roster.append(
                 RosterStudentOut(
                     student_id=student.id,
@@ -303,6 +362,12 @@ class AttendanceService:
                     attendance_id=att.id if att else None,
                     arrival_time=att.arrival_time if att else None,
                     reason=att.reason if att else None,
+                    marked_by_name=marker[0],
+                    marked_by_role=marker[1],
+                    marked_at=att.marked_at if att else None,
+                    last_modified_by_name=editor[0],
+                    last_modified_by_role=editor[1],
+                    last_modified_at=att.last_modified_at if att else None,
                 )
             )
 
@@ -464,7 +529,7 @@ class AttendanceService:
                     arrival_time=item.arrival_time,
                     reason=item.reason,
                     leave_request_id=leave_id,
-                    audit_reason=item.reason,
+                    audit_reason=data.edit_reason or item.reason,
                 )
             if status == AttendanceStatus.ABSENT.value:
                 absent_student_ids.append(item.student_id)
@@ -477,7 +542,7 @@ class AttendanceService:
                 await self._notify_parents_absent(
                     school_id=school_id,
                     student_id=sid,
-                    class_name=classroom.name,
+                    class_name=format_class_label(classroom.name, classroom.section),
                     attended_on=data.attended_on,
                     marked_at=datetime.utcnow(),
                 )
@@ -485,7 +550,7 @@ class AttendanceService:
                 await self._notify_parents_late(
                     school_id=school_id,
                     student_id=sid,
-                    class_name=classroom.name,
+                    class_name=format_class_label(classroom.name, classroom.section),
                     attended_on=data.attended_on,
                 )
 
@@ -686,7 +751,7 @@ class AttendanceService:
         )
         statuses = [r.status for r in rows]
         summary = self._count_statuses(statuses)
-        present_like = summary.present + summary.late + summary.excused + summary.half_day
+        present_like = summary.present + summary.late + summary.excused + summary.half_day + summary.leave
         marked = summary.total - summary.unmarked
         return MonthlyStatsOut(
             year=year,
@@ -696,8 +761,9 @@ class AttendanceService:
             late=summary.late,
             excused=summary.excused,
             half_day=summary.half_day,
+            leave=summary.leave,
             total_marked=marked,
-            rate_percent=_rate(present_like, marked) if marked else 100.0,
+            rate_percent=_rate(present_like, marked) if marked else None,
             days=[await self._to_attendance_out(r) for r in sorted(rows, key=lambda x: x.attended_on)],
         )
 
@@ -705,7 +771,8 @@ class AttendanceService:
         self, *, school_id: UUID, student_id: UUID, limit: int = 50
     ) -> list[AuditLogOut]:
         result = await self.db.execute(
-            select(AttendanceAuditLog)
+            select(AttendanceAuditLog, Attendance.class_id)
+            .join(Attendance, Attendance.id == AttendanceAuditLog.attendance_id)
             .where(
                 AttendanceAuditLog.school_id == school_id,
                 AttendanceAuditLog.student_id == student_id,
@@ -713,8 +780,40 @@ class AttendanceService:
             .order_by(AttendanceAuditLog.created_at.desc())
             .limit(limit)
         )
+        return await self._audit_rows(school_id, result.all())
+
+    async def audit_for_class(
+        self,
+        *,
+        school_id: UUID,
+        class_id: UUID | None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 200,
+    ) -> list[AuditLogOut]:
+        """Every attendance change for a class (or the school) in a date range, newest first."""
+        q = (
+            select(AttendanceAuditLog, Attendance.class_id)
+            .join(Attendance, Attendance.id == AttendanceAuditLog.attendance_id)
+            .where(AttendanceAuditLog.school_id == school_id)
+        )
+        if class_id:
+            q = q.where(Attendance.class_id == class_id)
+        if date_from:
+            q = q.where(AttendanceAuditLog.attended_on >= date_from)
+        if date_to:
+            q = q.where(AttendanceAuditLog.attended_on <= date_to)
+        result = await self.db.execute(q.order_by(AttendanceAuditLog.created_at.desc()).limit(limit))
+        return await self._audit_rows(school_id, result.all())
+
+    async def _audit_rows(self, school_id: UUID, rows) -> list[AuditLogOut]:
+        people = _PeopleCache(self, school_id)
+        class_names: dict[UUID, str | None] = {}
         out: list[AuditLogOut] = []
-        for row in result.scalars().all():
+        for row, class_id in rows:
+            if class_id not in class_names:
+                class_names[class_id] = await self._class_name(class_id)
+            name, role = await people.get(row.changed_by)
             out.append(
                 AuditLogOut(
                     id=row.id,
@@ -725,12 +824,95 @@ class AttendanceService:
                     from_status=row.from_status,
                     to_status=row.to_status,
                     changed_by=row.changed_by,
-                    changed_by_name=await self._user_name(row.changed_by),
+                    changed_by_name=name,
+                    changed_by_role=role,
+                    class_name=class_names[class_id],
                     reason=row.reason,
                     leave_request_id=row.leave_request_id,
                     created_at=row.created_at,
                 )
             )
+        return out
+
+    async def member_roles(self, school_id: UUID, user_id: UUID) -> list[str]:
+        result = await self.db.execute(
+            select(SchoolMembership.role).where(
+                SchoolMembership.school_id == school_id,
+                SchoolMembership.user_id == user_id,
+            )
+        )
+        return [r for r in result.scalars().all() if r]
+
+    async def daily_report(
+        self, *, school_id: UUID, date_from: date, date_to: date, class_id: UUID | None = None
+    ) -> list[DailyRateOut]:
+        """Counts and rate per school day, for one class or the whole school."""
+        q = select(Attendance.attended_on, Attendance.status).where(
+            Attendance.school_id == school_id,
+            Attendance.attended_on >= date_from,
+            Attendance.attended_on <= date_to,
+        )
+        if class_id:
+            q = q.where(Attendance.class_id == class_id)
+        rows = (await self.db.execute(q)).all()
+        return summarize_daily(rows)
+
+    async def class_day_status(self, *, school_id: UUID, attended_on: date) -> list[ClassDayStatusOut]:
+        """For each class with students: is the day marked, by whom (teacher or admin), and how it went."""
+        classes = (
+            await self.db.execute(select(ClassRoom).where(ClassRoom.school_id == school_id))
+        ).scalars().all()
+        enrolled_rows = (
+            await self.db.execute(
+                select(Enrollment.class_id).where(
+                    Enrollment.school_id == school_id,
+                    Enrollment.status == EnrollmentStatus.ACTIVE.value,
+                )
+            )
+        ).scalars().all()
+        enrolled: dict[UUID, int] = {}
+        for cid in enrolled_rows:
+            enrolled[cid] = enrolled.get(cid, 0) + 1
+        marks = (
+            await self.db.execute(
+                select(Attendance).where(
+                    Attendance.school_id == school_id,
+                    Attendance.attended_on == attended_on,
+                )
+            )
+        ).scalars().all()
+        by_class: dict[UUID, list[Attendance]] = {}
+        for row in marks:
+            by_class.setdefault(row.class_id, []).append(row)
+        people = _PeopleCache(self, school_id)
+        out: list[ClassDayStatusOut] = []
+        for classroom in classes:
+            size = enrolled.get(classroom.id, 0)
+            rows = by_class.get(classroom.id, [])
+            if size == 0 and not rows:
+                continue
+            counts = count_statuses([r.status for r in rows])
+            first = min(rows, key=lambda r: r.marked_at or r.created_at) if rows else None
+            latest = max(rows, key=lambda r: r.last_modified_at or r.created_at) if rows else None
+            marker = await people.get(first.marked_by) if first else (None, None)
+            editor = await people.get(latest.last_modified_by) if latest else (None, None)
+            out.append(
+                ClassDayStatusOut(
+                    class_id=classroom.id,
+                    class_name=format_class_label(classroom.name, classroom.section),
+                    attended_on=attended_on,
+                    enrolled=size,
+                    marked=counts.pop("total"),
+                    marked_by_name=marker[0],
+                    marked_by_role=marker[1],
+                    marked_at=first.marked_at if first else None,
+                    last_modified_by_name=editor[0],
+                    last_modified_by_role=editor[1],
+                    last_modified_at=latest.last_modified_at if latest else None,
+                    **counts,
+                )
+            )
+        out.sort(key=lambda c: c.class_name.lower())
         return out
 
     async def create_leave(
@@ -1006,7 +1188,7 @@ class AttendanceService:
         classes = (
             await self.db.execute(select(ClassRoom).where(ClassRoom.school_id == school_id))
         ).scalars().all()
-        present = absent = late = excused = half_day = total = 0
+        present = absent = late = excused = half_day = leave = total = 0
         low: list[ClassLowAttendanceOut] = []
 
         for classroom in classes:
@@ -1020,6 +1202,7 @@ class AttendanceService:
             late += summary.late
             excused += summary.excused
             half_day += summary.half_day
+            leave += summary.leave
             total += summary.total
             marked = summary.total - summary.unmarked
             settings = await self.repo.get_or_create_settings(school_id)
@@ -1028,15 +1211,15 @@ class AttendanceService:
                 low.append(
                     ClassLowAttendanceOut(
                         class_id=classroom.id,
-                        class_name=classroom.name,
+                        class_name=format_class_label(classroom.name, classroom.section),
                         rate_percent=summary.rate_percent,
-                        present=summary.present + summary.late + summary.excused + summary.half_day,
+                        present=summary.present + summary.late + summary.excused + summary.half_day + summary.leave,
                         total=marked,
                     )
                 )
 
         low.sort(key=lambda c: c.rate_percent)
-        marked_total = present + absent + late + excused + half_day
+        marked_total = present + absent + late + excused + half_day + leave
         return OverviewOut(
             attended_on=attended_on,
             present=present,
@@ -1044,8 +1227,9 @@ class AttendanceService:
             late=late,
             excused=excused,
             half_day=half_day,
+            leave=leave,
             total=total,
-            rate_percent=_rate(present + late + excused + half_day, marked_total) if marked_total else 100.0,
+            rate_percent=_rate(present + late + excused + half_day + leave, marked_total) if marked_total else None,
             low_classes=low[:10],
         )
 
@@ -1071,7 +1255,7 @@ class AttendanceService:
             marked = summary.total - summary.unmarked
             if marked == 0:
                 continue
-            present_like = summary.present + summary.late + summary.excused + summary.half_day
+            present_like = summary.present + summary.late + summary.excused + summary.half_day + summary.leave
             out.append(
                 StudentRateOut(
                     student_id=enr.student_id,
@@ -1082,6 +1266,7 @@ class AttendanceService:
                     late=summary.late,
                     excused=summary.excused,
                     half_day=summary.half_day,
+                    leave=summary.leave,
                     total=marked,
                     rate_percent=_rate(present_like, marked),
                 )
@@ -1110,17 +1295,19 @@ class AttendanceService:
             late = sum(s.late for s in students)
             excused = sum(s.excused for s in students)
             half_day = sum(s.half_day for s in students)
+            leave = sum(s.leave for s in students)
             total = sum(s.total for s in students)
-            present_like = present + late + excused + half_day
+            present_like = present + late + excused + half_day + leave
             out.append(
                 ClassRateOut(
                     class_id=classroom.id,
-                    class_name=classroom.name,
+                    class_name=format_class_label(classroom.name, classroom.section),
                     present=present,
                     absent=absent,
                     late=late,
                     excused=excused,
                     half_day=half_day,
+                    leave=leave,
                     total=total,
                     rate_percent=_rate(present_like, total),
                 )
@@ -1354,7 +1541,7 @@ class AttendanceService:
                 year=month_start.year,
                 month=month_start.month,
             )
-            if month.total_marked >= 5 and month.rate_percent < settings.low_attendance_percent:
+            if month.total_marked >= 5 and month.rate_percent is not None and month.rate_percent < settings.low_attendance_percent:
                 alerts.append(
                     AlertOut(
                         kind="LOW_ATTENDANCE",
@@ -1366,3 +1553,21 @@ class AttendanceService:
                     )
                 )
         return alerts
+
+
+class _PeopleCache:
+    """Looks up a user's name and school role once per request."""
+
+    def __init__(self, service: AttendanceService, school_id: UUID):
+        self.service = service
+        self.school_id = school_id
+        self.cache: dict[UUID, tuple[str | None, str | None]] = {}
+
+    async def get(self, user_id: UUID | None) -> tuple[str | None, str | None]:
+        if not user_id:
+            return (None, None)
+        if user_id not in self.cache:
+            name = await self.service._user_name(user_id)
+            role = pick_marker_role(await self.service.member_roles(self.school_id, user_id))
+            self.cache[user_id] = (name, role)
+        return self.cache[user_id]

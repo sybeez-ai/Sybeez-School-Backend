@@ -16,6 +16,7 @@ from src.core.database import get_db
 from src.core.exceptions import ForbiddenError
 from src.db.models import AdmissionApplication, Employee, FeeInvoice, StaffAttendance, Student
 from src.modules.employees.schemas import EmployeeOut
+from src.modules.school_admin.assistant_summary import AssistantSummary, build_assistant_summary
 from src.modules.employees.service import EmployeeService, sync_teacher_employees
 from src.modules.fees.tenant import bind_tenant
 from src.shared.enums import PersonStatus, UserRole
@@ -106,6 +107,13 @@ async def dashboard(user: AdminUser, db: Db) -> AdminDashboard:
         staff_present_today=int(present or 0),
         fee_outstanding=str(outstanding or 0),
     )
+
+
+@router.get("/assistant/summary", response_model=AssistantSummary)
+async def assistant_summary(user: AdminUser, db: Db) -> AssistantSummary:
+    """Exact counts for the AI assistant (never the length of one list page)."""
+    school_id = await _school(db, user)
+    return await build_assistant_summary(db, school_id)
 
 
 @router.get("/staff", response_model=StaffPage)
