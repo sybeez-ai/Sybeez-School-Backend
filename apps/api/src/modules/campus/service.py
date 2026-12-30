@@ -24,7 +24,7 @@ from src.shared.enums import EnrollmentStatus, UserRole
 
 FAMILY = {UserRole.STUDENT, UserRole.PARENT}
 WRITERS = {UserRole.SCHOOL_ADMIN, UserRole.TEACHER, UserRole.PLATFORM_ADMIN}
-LIBRARY_WRITERS = {UserRole.SCHOOL_ADMIN, UserRole.PLATFORM_ADMIN}
+LIBRARY_WRITERS = {UserRole.SCHOOL_ADMIN, UserRole.PLATFORM_ADMIN, UserRole.STAFF}
 
 
 def _money(value: Decimal) -> Decimal:

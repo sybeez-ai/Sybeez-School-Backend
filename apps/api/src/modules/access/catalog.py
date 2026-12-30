@@ -347,6 +347,9 @@ _STAFF = frozenset(
         "schools.read",
         "notifications.read",
         "announcements.read",
+        "library.read",
+        "library.write",
+        "calendar.read",
     }
 )
 
