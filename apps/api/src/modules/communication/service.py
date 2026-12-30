@@ -1059,7 +1059,7 @@ class CommunicationService:
             if not teacher:
                 raise ForbiddenError("Teacher profile required")
             class_ids = await teacher_class_ids(self.db, sender_user_id, school_id)
-            # Parent of student in assigned class?
+            # Parent messaging is WhatsApp only; block teacher -> parent in-app chat.
             parent = (
                 await self.db.execute(
                     select(Parent).where(
@@ -1068,28 +1068,7 @@ class CommunicationService:
                 )
             ).scalar_one_or_none()
             if parent:
-                links = (
-                    await self.db.execute(
-                        select(StudentParent).where(
-                            StudentParent.school_id == school_id,
-                            StudentParent.parent_id == parent.id,
-                        )
-                    )
-                ).scalars().all()
-                for link in links:
-                    enr = (
-                        await self.db.execute(
-                            select(Enrollment)
-                            .where(
-                                Enrollment.student_id == link.student_id,
-                                Enrollment.status == EnrollmentStatus.ACTIVE.value,
-                            )
-                            .limit(1)
-                        )
-                    ).scalar_one_or_none()
-                    if enr and enr.class_id in class_ids:
-                        return
-                raise ForbiddenError("Parent is not linked to your assigned students")
+                reject_parent_chat(UserRole.PARENT.value)
             # Student in assigned class?
             student = (
                 await self.db.execute(
@@ -1112,7 +1091,7 @@ class CommunicationService:
                 if enr and enr.class_id in class_ids:
                     return
                 raise ForbiddenError("Student is not in your assigned classes")
-            raise ForbiddenError("Can only message assigned parents or students")
+            raise ForbiddenError("Can only message assigned students")
 
         if sender_role == UserRole.STUDENT.value:
             student = (
@@ -1334,26 +1313,6 @@ class CommunicationService:
                     detail=class_label,
                     related_student_id=student.id,
                 )
-                links = (
-                    await self.db.execute(
-                        select(StudentParent).where(
-                            StudentParent.school_id == school_id,
-                            StudentParent.student_id == student.id,
-                        )
-                    )
-                ).scalars().all()
-                for link in links:
-                    parent = await self.db.get(Parent, link.parent_id)
-                    if not parent:
-                        continue
-                    pname = await self._user_name(parent.user_id)
-                    await add(
-                        contact_user_id=parent.user_id,
-                        full_name=pname,
-                        contact_role="PARENT",
-                        detail=f"Parent of {sname or 'student'}",
-                        related_student_id=student.id,
-                    )
             return contacts
 
         if role == UserRole.SCHOOL_ADMIN.value:
