@@ -143,3 +143,53 @@ async def test_assistant_report_download_respects_the_caller(api, hr_world):
     assert denied.status_code == 200, denied.text
     assert "event: error" in denied.text
     assert "/downloads/" not in denied.text
+
+
+async def test_tally_import_preserves_employee_id_that_looks_like_bank_number(api, hr_world, db_session):
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import event
+
+    from src.db.models import Employee
+
+    employee_id = UUID("550e8400-e29b-41d4-a716-123456789012")
+
+    def set_employee_id(session, flush_context, instances):
+        for obj in session.new:
+            if isinstance(obj, Employee) and obj.employee_code == "E001":
+                obj.id = employee_id
+
+    event.listen(db_session.sync_session, "before_flush", set_employee_id)
+    try:
+        uploaded = await api.post(
+            f"{ASSISTANT}/import",
+            headers=hr_world.admin_a.headers,
+            files={"file": ("tally-pay-sheet.xlsx", tally_sample_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            data={"financial_year": "2026-27", "effective_from": "2026-10-01"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        confirmed = await api.post(
+            f"{ASSISTANT}/import/{uploaded.json()['id']}/confirm",
+            headers=hr_world.admin_a.headers,
+            json={"idempotency_key": f"import-numeric-uuid-{uuid4()}"},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+
+        found = await api.post(
+            f"{ASSISTANT}/chat",
+            headers=hr_world.admin_a.headers,
+            json={"messages": [{"role": "user", "content": "find E001"}]},
+        )
+        assert found.status_code == 200, found.text
+        people = _events(found.text, "tool_result")[0]["result"]["employees"]
+        assert len(people) == 1
+        assert people[0]["id"] == str(employee_id)
+        profile = await api.get(
+            f"{PAYROLL}/employees/{people[0]['id']}/profile",
+            headers=hr_world.admin_a.headers,
+        )
+        assert profile.status_code == 200, profile.text
+        assert "ABCDE1234F" not in found.text
+        assert "123456789012" not in found.text.replace(str(employee_id), "")
+    finally:
+        event.remove(db_session.sync_session, "before_flush", set_employee_id)

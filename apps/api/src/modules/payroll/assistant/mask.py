@@ -32,9 +32,20 @@ def mask_account(value: str) -> str:
     return ("*" * (len(digits) - 4)) + digits[-4:]
 
 
+# Canonical UUIDs are record identifiers. Their final segment can contain digits
+# that look like a bank account number, because hyphens are regex word boundaries.
+_UUID = re.compile(
+    r"(?<![\w-])([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?![\w-])"
+)
+
+
 def redact_text(value: str) -> str:
-    text = _PAN.sub(lambda match: mask_pan(match.group(0)), value or "")
-    return _ACCOUNT.sub(lambda match: mask_account(match.group(0)), text)
+    parts = _UUID.split(value or "")
+    # Capturing split alternates ordinary text (even indexes) and UUIDs (odd indexes).
+    for index in range(0, len(parts), 2):
+        text = _PAN.sub(lambda match: mask_pan(match.group(0)), parts[index])
+        parts[index] = _ACCOUNT.sub(lambda match: mask_account(match.group(0)), text)
+    return "".join(parts)
 
 
 def mask_payload(value):
