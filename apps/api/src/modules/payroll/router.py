@@ -488,6 +488,11 @@ async def lock_run(run_id: UUID, body: RunAction, user: User, db: Db):
     return dump(await _svc(db, user).transition(run_id, "lock", body.reason))
 
 
+@router.post("/runs/{run_id}/unlock")
+async def unlock_run(run_id: UUID, body: RunAction, user: User, db: Db):
+    return dump(await _svc(db, user).transition(run_id, "unlock", body.reason))
+
+
 @router.get("/runs/{run_id}/register")
 async def salary_register(run_id: UUID, user: User, db: Db):
     return await _svc(db, user).salary_register(run_id)

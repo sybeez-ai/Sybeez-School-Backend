@@ -1467,10 +1467,10 @@ class PayrollService(PayrollFlow):
         return {"run": run, "payslips": detailed}
 
     async def transition(self, run_id: UUID, action: str, reason: str | None) -> PayrollRun:
-        roles = APPROVE if action in {"approve", "reject"} else PREPARE
+        roles = APPROVE if action in {"approve", "reject", "unlock"} else PREPARE
         held = await self._allow(roles)
         run = await self._run(run_id)
-        if run.run_kind != "STATUTORY" and action != "lock":
+        if run.run_kind != "STATUTORY" and action not in {"lock", "unlock"}:
             raise AppError("This action applies to a statutory payroll run", status_code=422)
         if action in {"approve", "reject"} and UserRole.AUDITOR.value in held and held.isdisjoint(APPROVE - {UserRole.AUDITOR.value}):
             raise ForbiddenError("Auditors cannot decide payroll")
@@ -1508,6 +1508,11 @@ class PayrollService(PayrollFlow):
         elif action == "lock":
             run.locked_at = _now()
             run.approval_status = "LOCKED"
+        elif action == "unlock":
+            if not reason or len(reason.strip()) < 3:
+                raise AppError("A reason is required to unlock a payroll run", status_code=422)
+            run.locked_at = None
+            run.approval_status = "PAID"
         elif action == "cancel":
             if not reason:
                 raise AppError("A reason is required to cancel a payroll run", status_code=422)
