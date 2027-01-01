@@ -245,6 +245,21 @@ async def class_detail(
     return await svc.class_detail(_sid(user), section_id, f)
 
 
+async def _visible_analytics(db: AsyncSession, user: CurrentUser, data):
+    # Student analytics must respect the school's student fee visibility setting.
+    if user.role.value == UserRole.STUDENT.value and data.fees_outstanding is not None:
+        from src.db.models.fee import FeeSettings
+
+        allowed = (
+            await db.execute(
+                select(FeeSettings.allow_student_view_fees).where(FeeSettings.school_id == _sid(user))
+            )
+        ).scalar_one_or_none()
+        if not allowed:
+            return data.model_copy(update={"fees_outstanding": None})
+    return data
+
+
 @router.get("/students/{student_id}")
 async def student_analytics(
     student_id: UUID,
@@ -264,7 +279,7 @@ async def student_analytics(
 ):
     svc = AnalyticsService(db)
     await svc.assert_student_access(_sid(user), user.id, user.role.value, student_id)
-    return await svc.student(_sid(user), student_id, f)
+    return await _visible_analytics(db, user, await svc.student(_sid(user), student_id, f))
 
 
 @router.get("/me")
@@ -289,7 +304,7 @@ async def my_analytics(
     ).scalar_one_or_none()
     if not st:
         raise ForbiddenError("Student profile required")
-    return await svc.student(_sid(user), st.id, f)
+    return await _visible_analytics(db, user, await svc.student(_sid(user), st.id, f))
 
 
 @router.get("/settings", response_model=AnalyticsSettingsOut)
