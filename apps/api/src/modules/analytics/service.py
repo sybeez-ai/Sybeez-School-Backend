@@ -417,12 +417,10 @@ class AnalyticsService:
         expected = await self._expected_attendance_slots(school_id, f)
         if total == 0:
             rate = None
-        elif expected and expected > 0:
-            from src.modules.analytics.rates import optional_rate as _optional_rate
-
-            rate = _optional_rate(attending, expected)
         else:
-            rate = _pct(attending, total) if total else None
+            from src.modules.analytics.rates import attendance_rate as _attendance_rate
+
+            rate = _attendance_rate(attending=attending, marked=total, expected=expected)
 
         # Monthly trend
         month_expr = func.date_trunc("month", Attendance.attended_on)

@@ -31,7 +31,7 @@ def attendance_rate(*, attending: int, marked: int, expected: int | None) -> flo
     if marked <= 0:
         return None
     if expected is not None and expected > 0:
-        return optional_rate(attending, expected)
+        return optional_rate(attending, max(expected, marked))
     return optional_rate(attending, marked)
 
 
