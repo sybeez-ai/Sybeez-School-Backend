@@ -175,7 +175,7 @@ async def test_settings_drive_hr_behaviour(api, hr_world):
     ).json()
     issued = (
         await api.post(
-            f"{API}/letters/{letter['id']}/issue", headers=w.admin_a.headers, json={}
+            f"{API}/letters/{letter['id']}/issue", headers=w.admin_a.headers, json={"issue_date": "2026-10-01"}
         )
     ).json()
     assert issued["reference_number"] == "GVS/2026/0001"
@@ -235,7 +235,7 @@ async def test_settings_drive_hr_behaviour(api, hr_world):
     ).json()
     issued_b = (
         await api.post(
-            f"{API}/letters/{letter_b['id']}/issue", headers=w.admin_b.headers, json={}
+            f"{API}/letters/{letter_b['id']}/issue", headers=w.admin_b.headers, json={"issue_date": "2026-10-01"}
         )
     ).json()
     assert issued_b["reference_number"] == "HR/2026/0001"
