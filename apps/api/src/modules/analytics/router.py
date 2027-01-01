@@ -246,17 +246,24 @@ async def class_detail(
 
 
 async def _visible_analytics(db: AsyncSession, user: CurrentUser, data):
-    # Student analytics must respect the school's student fee visibility setting.
-    if user.role.value == UserRole.STUDENT.value and data.fees_outstanding is not None:
-        from src.db.models.fee import FeeSettings
+    # Parent and student analytics must respect the school's fees feature switch,
+    # and student analytics must also respect allow_student_view_fees.
+    if user.role.value in (UserRole.STUDENT.value, UserRole.PARENT.value) and data.fees_outstanding is not None:
+        from src.modules.features import service as feature_service
 
-        allowed = (
-            await db.execute(
-                select(FeeSettings.allow_student_view_fees).where(FeeSettings.school_id == _sid(user))
-            )
-        ).scalar_one_or_none()
-        if not allowed:
+        fees_access = await feature_service.access_for(db, _sid(user), ["fees"])
+        if not fees_access.enabled:
             return data.model_copy(update={"fees_outstanding": None})
+        if user.role.value == UserRole.STUDENT.value:
+            from src.db.models.fee import FeeSettings
+
+            allowed = (
+                await db.execute(
+                    select(FeeSettings.allow_student_view_fees).where(FeeSettings.school_id == _sid(user))
+                )
+            ).scalar_one_or_none()
+            if not allowed:
+                return data.model_copy(update={"fees_outstanding": None})
     return data
 
 
@@ -296,7 +303,7 @@ async def my_analytics(
         return await svc.teacher(_sid(user), user.id, f)
     if user.role.value == UserRole.PARENT.value:
         kids = await svc._linked_children(_sid(user), user.id)
-        return [await svc.student(_sid(user), kid, f) for kid in kids]
+        return [await _visible_analytics(db, user, await svc.student(_sid(user), kid, f)) for kid in kids]
     st = (
         await db.execute(
             select(Student).where(Student.school_id == _sid(user), Student.user_id == user.id)
