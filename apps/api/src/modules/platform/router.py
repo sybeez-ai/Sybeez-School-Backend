@@ -116,12 +116,19 @@ async def platform_attention(
     suspended = (
         await db.execute(select(School.id, School.name).where(School.status == "SUSPENDED").order_by(School.name))
     ).all()
+    from src.db.models import SchoolMembership
+    from src.shared.enums import MembershipStatus
+
+    schools_with_active_admin = select(SchoolMembership.school_id).where(
+        SchoolMembership.role == UserRole.SCHOOL_ADMIN.value,
+        SchoolMembership.status == MembershipStatus.ACTIVE.value,
+    )
     missing = (
         await db.execute(
             select(School.id, School.name)
             .where(
                 School.status != "ARCHIVED",
-                ~School.id.in_(select(Invitation.school_id)),
+                ~School.id.in_(schools_with_active_admin),
             )
             .order_by(School.name)
         )

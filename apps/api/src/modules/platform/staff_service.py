@@ -227,8 +227,24 @@ class StaffService:
         )
 
     async def revoke(self, actor: CurrentUser, staff_id: UUID) -> PlatformStaff:
+        from src.db.models import RefreshToken
+
         staff = await self._staff(staff_id)
+        user = (await self.db.execute(select(User).where(User.id == staff.user_id))).scalar_one()
+        if _locked(user.email):
+            raise ForbiddenError("The owner account cannot be revoked")
         staff.status = "REVOKED"
+        user.is_active = False
+        tokens = (
+            await self.db.execute(
+                select(RefreshToken).where(
+                    RefreshToken.user_id == user.id,
+                    RefreshToken.revoked.is_(False),
+                )
+            )
+        ).scalars().all()
+        for tok in tokens:
+            tok.revoked = True
         await self.db.flush()
         await self._audit(actor, staff, "staff.revoke", "Revoked staff access", {"status": "REVOKED"})
         return staff

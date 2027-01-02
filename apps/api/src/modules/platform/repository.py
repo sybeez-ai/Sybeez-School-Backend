@@ -142,7 +142,11 @@ class PlatformRepository:
             await self.db.execute(
                 select(func.count(func.distinct(Subscription.school_id)))
                 .select_from(Subscription)
-                .where(Subscription.status == SubscriptionStatus.TRIAL.value)
+                .join(School, School.id == Subscription.school_id)
+                .where(
+                    Subscription.status == SubscriptionStatus.TRIAL.value,
+                    School.status == SchoolStatus.ACTIVE.value,
+                )
             )
         ).scalar_one()
         pending = (
@@ -166,12 +170,29 @@ class PlatformRepository:
             await self.db.execute(select(func.count()).select_from(User).where(User.is_active.is_(True)))
         ).scalar_one()
 
-        # Schools without admin
+        from datetime import timedelta
+        from src.db.models import AuditLog, PlatformAiUsageDaily, SchoolMembership
+        from src.shared.enums import MembershipStatus, UserRole
+        from src.shared.utils import utcnow
+
+        # Active/non-archived schools without an active SCHOOL_ADMIN membership
+        non_archived_schools = (
+            await self.db.execute(
+                select(func.count())
+                .select_from(School)
+                .where(School.status != SchoolStatus.ARCHIVED.value)
+            )
+        ).scalar_one()
         schools_with_admin = (
             await self.db.execute(
-                select(func.count(func.distinct(School.id)))
-                .select_from(School)
-                .join(Invitation, Invitation.school_id == School.id)
+                select(func.count(func.distinct(SchoolMembership.school_id)))
+                .select_from(SchoolMembership)
+                .join(School, School.id == SchoolMembership.school_id)
+                .where(
+                    School.status != SchoolStatus.ARCHIVED.value,
+                    SchoolMembership.role == UserRole.SCHOOL_ADMIN.value,
+                    SchoolMembership.status == MembershipStatus.ACTIVE.value,
+                )
             )
         ).scalar_one()
         attention: list[AttentionItem] = []
@@ -183,7 +204,7 @@ class PlatformRepository:
             attention.append(
                 AttentionItem(code="suspended", message=f"{suspended} suspended schools", severity="warn")
             )
-        no_admin = max(0, schools - schools_with_admin)
+        no_admin = max(0, non_archived_schools - schools_with_admin)
         if no_admin:
             attention.append(
                 AttentionItem(
@@ -192,6 +213,35 @@ class PlatformRepository:
                     severity="info",
                 )
             )
+
+        since_30d = (utcnow() - timedelta(days=30)).date()
+        ai_totals = (
+            await self.db.execute(
+                select(
+                    func.coalesce(func.sum(PlatformAiUsageDaily.requests), 0),
+                    func.coalesce(func.sum(PlatformAiUsageDaily.total_tokens), 0),
+                    func.coalesce(func.sum(PlatformAiUsageDaily.estimated_cost), 0),
+                ).where(PlatformAiUsageDaily.usage_date >= since_30d)
+            )
+        ).one()
+        ai_trend_rows = (
+            await self.db.execute(
+                select(
+                    PlatformAiUsageDaily.usage_date,
+                    func.coalesce(func.sum(PlatformAiUsageDaily.total_tokens), 0),
+                )
+                .where(PlatformAiUsageDaily.usage_date >= since_30d)
+                .group_by(PlatformAiUsageDaily.usage_date)
+                .order_by(PlatformAiUsageDaily.usage_date.asc())
+            )
+        ).all()
+        recent_activity = (
+            await self.db.execute(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.created_at >= utcnow() - timedelta(days=7))
+            )
+        ).scalar_one()
 
         return PlatformDashboard(
             schools_count=schools,
@@ -203,6 +253,14 @@ class PlatformRepository:
             total_teachers=teachers,
             total_parents=parents,
             active_users=active_users,
+            ai_requests=int(ai_totals[0] or 0),
+            ai_tokens=int(ai_totals[1] or 0),
+            ai_estimated_cost=float(ai_totals[2] or 0.0),
+            ai_usage_trend=[
+                MetricPoint(label=row[0].isoformat(), value=float(row[1] or 0))
+                for row in ai_trend_rows
+            ],
+            recent_activity_count=int(recent_activity or 0),
             attention=attention,
             school_growth=[MetricPoint(label="Total", value=schools)],
             user_growth=[
