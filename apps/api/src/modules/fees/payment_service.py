@@ -751,7 +751,7 @@ class PaymentService:
         amt = money(payment.amount)
         entry_date = payment.paid_at.date() if payment.paid_at else _date.today()
         narration = f"Fee collection {receipt.receipt_number} ({method or 'PAYMENT'})"
-        books = Books(self.db, payment.school_id, actor_user_id or payment.school_id)
+        books = Books(self.db, payment.school_id, actor_user_id)
         await books.ensure_chart()
         await books.create_journal(
             JournalIn(

@@ -204,7 +204,7 @@ def _row(obj) -> dict:
 
 
 class Books:
-    def __init__(self, db: AsyncSession, school_id: UUID, user_id: UUID):
+    def __init__(self, db: AsyncSession, school_id: UUID, user_id: UUID | None):
         self.db = db
         self.school_id = school_id
         self.user_id = user_id
