@@ -394,12 +394,14 @@ class AttendanceService:
         dow = attended_on.weekday()
         on_timetable = (
             await self.db.execute(
-                select(TimetableEntry).where(
+                select(TimetableEntry.id)
+                .where(
                     TimetableEntry.school_id == school_id,
                     TimetableEntry.teacher_id == teacher.id,
                     TimetableEntry.class_id == class_id,
                     TimetableEntry.day_of_week == dow,
                 )
+                .limit(1)
             )
         ).scalar_one_or_none()
         if on_timetable:
@@ -407,11 +409,13 @@ class AttendanceService:
 
         assigned = (
             await self.db.execute(
-                select(TeacherAssignment).where(
+                select(TeacherAssignment.id)
+                .where(
                     TeacherAssignment.school_id == school_id,
                     TeacherAssignment.teacher_id == teacher.id,
                     TeacherAssignment.class_id == class_id,
                 )
+                .limit(1)
             )
         ).scalar_one_or_none()
         if assigned:

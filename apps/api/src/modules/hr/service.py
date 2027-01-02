@@ -163,6 +163,7 @@ class HRService:
             reason=data.reason.strip(),
             status="PENDING",
             leave_type_id=leave_type.id if leave_type else None,
+            is_paid=leave_type.is_paid if leave_type is not None else True,
             working_days=days,
             resubmitted_from_id=resubmitted_from_id,
         )
