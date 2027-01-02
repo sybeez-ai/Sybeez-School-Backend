@@ -87,7 +87,7 @@ async def finance_db(
 
 
 def _user_staff(
-    user: Annotated[CurrentUser, Depends(require_roles(*FINANCE_VIEW))],
+    user: Annotated[CurrentUser, Depends(require_roles(*FINANCE_VIEW, UserRole.FINANCE))],
 ) -> CurrentUser:
     if user.school_id is None:
         raise ForbiddenError("School context required")

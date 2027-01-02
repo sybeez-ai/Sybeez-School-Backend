@@ -225,6 +225,7 @@ _FINANCE = frozenset(
         "students.read",
         "parents.read",
         "classes.read",
+        "academic_years.read",
         "finance.read",
         "finance.manage",
         "payroll.read",
@@ -274,6 +275,7 @@ PORTALS: dict[str, frozenset[str]] = {
             "students.read",
             "parents.read",
             "classes.read",
+            "academic_years.read",
             "finance.read",
             "finance.manage",
             "payroll.read",
@@ -320,6 +322,7 @@ _CASHIER = frozenset(
         "students.read",
         "parents.read",
         "classes.read",
+        "academic_years.read",
         "finance.read",
         "finance.manage",
     }
@@ -333,6 +336,7 @@ _AUDITOR = frozenset(
         "students.read",
         "parents.read",
         "classes.read",
+        "academic_years.read",
         "finance.read",
         "payroll.read",
     }

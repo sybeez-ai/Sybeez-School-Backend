@@ -158,7 +158,10 @@ class FeeService:
         except IntegrityError:
             # The finance page loads two dashboards at once. Both may try to
             # create the school's single settings row; the loser must read the winner.
-            self.db.expunge(row)
+            try:
+                self.db.expunge(row)
+            except Exception:
+                pass
             existing = await self._find_settings(school_id)
             if existing is None:
                 raise
