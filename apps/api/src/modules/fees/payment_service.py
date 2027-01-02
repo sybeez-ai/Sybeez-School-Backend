@@ -682,6 +682,7 @@ class PaymentService:
             )
             self.db.add(receipt)
 
+        await self._post_books_journal(payment, receipt, actor_user_id)
         await attach_captured_transfer(self, payment)
         await self.fees._audit(
             payment.school_id,
@@ -718,6 +719,52 @@ class PaymentService:
             raise
         await self.db.refresh(payment)
         return await self._payment_out(payment)
+
+    async def _post_books_journal(
+        self,
+        payment: Payment,
+        receipt: FeeReceipt,
+        actor_user_id: UUID | None,
+    ) -> None:
+        # Post a balanced double-entry journal in Finance Books for each active fee receipt.
+        if not payment.amount or Decimal(payment.amount) <= 0:
+            return
+        from datetime import date as _date
+        from src.db.models.books import JournalEntry
+        from src.modules.finance.books import Books, JournalIn, LineIn
+
+        existing = (
+            await self.db.execute(
+                select(JournalEntry.id)
+                .where(
+                    JournalEntry.school_id == payment.school_id,
+                    JournalEntry.reference == receipt.receipt_number,
+                )
+                .limit(1)
+            )
+        ).first()
+        if existing:
+            return
+
+        method = str(payment.method or "").upper()
+        settlement_code = "1000" if method == "CASH" else "1010"
+        amt = money(payment.amount)
+        entry_date = payment.paid_at.date() if payment.paid_at else _date.today()
+        narration = f"Fee collection {receipt.receipt_number} ({method or 'PAYMENT'})"
+        books = Books(self.db, payment.school_id, actor_user_id)
+        await books.ensure_chart()
+        await books.create_journal(
+            JournalIn(
+                entry_date=entry_date,
+                narration=narration,
+                reference=receipt.receipt_number,
+                post=True,
+                lines=[
+                    LineIn(account_code=settlement_code, debit=amt, credit=Decimal("0"), narration=narration),
+                    LineIn(account_code="4000", debit=Decimal("0"), credit=amt, narration=narration),
+                ],
+            )
+        )
 
     async def _notify_payment_success(self, payment: Payment, receipt: FeeReceipt) -> None:
         acc = await self.db.get(StudentFeeAccount, payment.student_fee_account_id)

@@ -247,10 +247,30 @@ class TimetableService:
         q = select(TimetablePeriod).where(TimetablePeriod.school_id == school_id)
         if enabled_only:
             q = q.where(TimetablePeriod.is_enabled.is_(True))
-        result = await self.db.execute(q.order_by(TimetablePeriod.sort_order, TimetablePeriod.starts_at))
+        q = q.order_by(TimetablePeriod.sort_order, TimetablePeriod.starts_at)
+        result = await self.db.execute(q)
         rows = list(result.scalars().all())
         if not rows:
-            rows = await self._seed_default_periods(school_id)
+            # Concurrent first visits must not seed the default periods more than once.
+            dialect = getattr(getattr(self.db, "bind", None), "dialect", None)
+            if getattr(dialect, "name", None) == "postgresql":
+                from sqlalchemy import func
+
+                await self.db.execute(
+                    select(func.pg_advisory_xact_lock(func.hashtext(f"timetable-periods:{school_id}")))
+                )
+                existing = await self.db.execute(
+                    select(TimetablePeriod)
+                    .where(TimetablePeriod.school_id == school_id)
+                    .order_by(TimetablePeriod.sort_order, TimetablePeriod.starts_at)
+                )
+                all_rows = list(existing.scalars().all())
+                if all_rows:
+                    rows = [r for r in all_rows if not enabled_only or r.is_enabled]
+                else:
+                    rows = await self._seed_default_periods(school_id)
+            else:
+                rows = await self._seed_default_periods(school_id)
         return [PeriodOut.model_validate(r) for r in rows]
 
     async def _seed_default_periods(self, school_id: UUID) -> list[TimetablePeriod]:
@@ -892,7 +912,18 @@ class TimetableService:
                     )
                 )
 
+        from src.db.models import School
+
+        tz_name = (
+            await self.db.execute(select(School.timezone).where(School.id == school_id))
+        ).scalar_one_or_none()
+        try:
+            ZoneInfo(tz_name or "UTC")
+            tz_name = tz_name or "UTC"
+        except (ZoneInfoNotFoundError, ValueError):
+            tz_name = "UTC"
         return TodayScheduleOut(
+            timezone=tz_name,
             on_date=day.isoformat(),
             day_of_week=dow,
             student_id=sid,
@@ -910,50 +941,12 @@ class TimetableService:
         periods: list[PeriodOut],
         now_t: time,
     ) -> list[TodayItemOut]:
-        by_period = {e.period_id: e for e in day_entries if e.period_id}
-        # Also map by time for legacy entries without period_id
-        by_time = {(e.starts_at, e.ends_at): e for e in day_entries}
-
-        if periods:
-            items: list[TodayItemOut] = []
-            for p in periods:
-                entry = by_period.get(p.id) or by_time.get((p.starts_at, p.ends_at))
-                if p.kind != PeriodKind.LESSON.value:
-                    items.append(
-                        TodayItemOut(
-                            id=None,
-                            starts_at=p.starts_at,
-                            ends_at=p.ends_at,
-                            period_name=p.name,
-                            period_kind=p.kind,
-                            slot_status=_slot_status(p.starts_at, p.ends_at, now_t),
-                        )
-                    )
-                    continue
-                items.append(
-                    TodayItemOut(
-                        id=entry.id if entry else None,
-                        starts_at=p.starts_at,
-                        ends_at=p.ends_at,
-                        period_name=p.name,
-                        period_kind=p.kind,
-                        subject_name=entry.subject_name if entry else None,
-                        class_name=entry.class_name if entry else None,
-                        teacher_name=entry.teacher_name if entry else None,
-                        room=entry.room if entry else None,
-                        class_id=entry.class_id if entry else class_id,
-                        subject_id=entry.subject_id if entry else None,
-                        slot_status=_slot_status(p.starts_at, p.ends_at, now_t),
-                    )
-                )
-            return items
-
-        return [
-            TodayItemOut(
+        def entry_item(e: TimetableEntryOut, period: PeriodOut | None = None) -> TodayItemOut:
+            return TodayItemOut(
                 id=e.id,
                 starts_at=e.starts_at,
                 ends_at=e.ends_at,
-                period_name=e.period_name,
+                period_name=(period.name if period else None) or e.period_name,
                 period_kind=PeriodKind.LESSON.value,
                 subject_name=e.subject_name,
                 class_name=e.class_name,
@@ -963,5 +956,54 @@ class TimetableService:
                 subject_id=e.subject_id,
                 slot_status=_slot_status(e.starts_at, e.ends_at, now_t),
             )
-            for e in sorted(day_entries, key=lambda x: x.starts_at)
-        ]
+
+        entries: list[TimetableEntryOut] = []
+        seen_entries: set = set()
+        for e in sorted(day_entries, key=lambda x: x.starts_at):
+            if e.id not in seen_entries:
+                seen_entries.add(e.id)
+                entries.append(e)
+
+        if not periods:
+            return [entry_item(e) for e in entries]
+
+        items: list[TodayItemOut] = []
+        used: set = set()
+        seen_periods: set = set()
+        for p in periods:
+            period_entries = [
+                e for e in entries
+                if e.id not in used
+                and (
+                    e.period_id == p.id
+                    or (not e.period_id and (e.starts_at, e.ends_at) == (p.starts_at, p.ends_at))
+                )
+            ]
+            key = (p.name, p.kind, p.starts_at, p.ends_at)
+            if p.kind == PeriodKind.LESSON.value and period_entries:
+                for e in period_entries:
+                    used.add(e.id)
+                    items.append(entry_item(e, p))
+                seen_periods.add(key)
+                continue
+            if key in seen_periods:
+                continue
+            seen_periods.add(key)
+            items.append(
+                TodayItemOut(
+                    id=None,
+                    starts_at=p.starts_at,
+                    ends_at=p.ends_at,
+                    period_name=p.name,
+                    period_kind=p.kind,
+                    class_id=class_id if p.kind == PeriodKind.LESSON.value else None,
+                    slot_status=_slot_status(p.starts_at, p.ends_at, now_t),
+                )
+            )
+
+        # Entries with custom times are still part of the student's day.
+        for e in entries:
+            if e.id not in used:
+                items.append(entry_item(e))
+
+        return sorted(items, key=lambda x: (x.starts_at, x.ends_at))

@@ -1796,6 +1796,12 @@
  {
   "client": "web",
   "method": "GET",
+  "path": "/syllabus/mine/taught",
+  "source": "features/syllabus/lib/student-coverage.ts:51"
+ },
+ {
+  "client": "web",
+  "method": "GET",
   "path": "/teacher-assignments",
   "source": "features/school/api/teachers.api.ts:199"
  },

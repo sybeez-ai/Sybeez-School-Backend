@@ -71,6 +71,42 @@ async def create_syllabus(
     return await SyllabusService(db).create(_sid(user), body)
 
 
+@router.get("/mine/taught", response_model=list[UUID])
+async def my_taught_topics(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.STUDENT))],
+):
+    from sqlalchemy import or_, select
+
+    from src.db.models import SyllabusTopic, TeachingRecord
+    from src.modules.teaching_records.service import TeachingRecordService
+
+    school_id = _sid(user)
+    syllabi = await SyllabusService(db).list_for_student(school_id, user.id)
+    if not syllabi:
+        return []
+    try:
+        class_id = await TeachingRecordService(db)._student_class_id(school_id, user.id)
+    except ForbiddenError:
+        return []
+    rows = await db.execute(
+        select(SyllabusTopic.id)
+        .join(TeachingRecord, TeachingRecord.syllabus_topic_id == SyllabusTopic.id)
+        .where(
+            SyllabusTopic.school_id == school_id,
+            SyllabusTopic.syllabus_id.in_([s.id for s in syllabi]),
+            TeachingRecord.school_id == school_id,
+            TeachingRecord.class_id == class_id,
+            or_(
+                TeachingRecord.academic_year_id.is_(None),
+                TeachingRecord.academic_year_id.in_([s.academic_year_id for s in syllabi]),
+            ),
+        )
+        .distinct()
+    )
+    return list(rows.scalars().all())
+
+
 @router.get("/{syllabus_id}", response_model=SyllabusOut)
 async def get_syllabus(
     syllabus_id: UUID,

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies import CurrentUser
-from src.modules.hr.access import require_hr_admin
+from src.modules.hr.access import require_hr_admin, require_hr_or_payroll_read
 from src.core.database import get_db
 from src.core.exceptions import ForbiddenError
 from src.modules.employees.schemas import (
@@ -23,6 +23,7 @@ from src.modules.schools.login_reset import LoginCredentialsOut
 router = APIRouter(prefix="/hr/employees", tags=["hr-employees"])
 
 Admin = Annotated[CurrentUser, Depends(require_hr_admin)]
+ReadAdmin = Annotated[CurrentUser, Depends(require_hr_or_payroll_read)]
 Db = Annotated[AsyncSession, Depends(get_db)]
 
 
@@ -34,7 +35,7 @@ def _sid(u: CurrentUser) -> UUID:
 
 @router.get("", response_model=list[EmployeeOut])
 async def list_employees(
-    user: Admin,
+    user: ReadAdmin,
     db: Db,
     response: Response,
     q: str | None = Query(default=None, max_length=200),
@@ -73,7 +74,7 @@ async def create_employee(body: EmployeeCreate, user: Admin, db: Db):
 
 
 @router.get("/{employee_id}", response_model=EmployeeOut)
-async def get_employee(employee_id: UUID, user: Admin, db: Db):
+async def get_employee(employee_id: UUID, user: ReadAdmin, db: Db):
     return await EmployeeService(db).get(_sid(user), employee_id)
 
 

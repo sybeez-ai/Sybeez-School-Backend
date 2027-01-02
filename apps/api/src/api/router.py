@@ -20,6 +20,8 @@ from src.modules.audit.router import router as audit_router
 from src.modules.auth.router import router as auth_router
 from src.modules.bookstore.router import router as bookstore_router
 from src.modules.classes.router import router as classes_router
+from src.modules.class_subjects.router import router as class_subjects_router
+from src.modules.question_bank.router import router as question_bank_router
 from src.modules.communication.router import router as communication_router
 from src.modules.diary.router import router as diary_router
 from src.modules.documents.router import router as documents_router
@@ -32,6 +34,7 @@ from src.modules.fees.router import router as fees_router
 from src.modules.finance.desk_router import desk as finance_desk_router
 from src.modules.finance.expenses import router as finance_expenses_router
 from src.modules.finance.books import router as finance_books_router
+from src.modules.finance.books_reports import router as finance_books_reports_router
 from src.modules.finance.router import router as finance_router
 from src.modules.grades.router import router as grades_router
 from src.modules.features.gate import feature_gate
@@ -125,6 +128,8 @@ api_router.include_router(subscriptions_router, prefix=API_V1_PREFIX, dependenci
 api_router.include_router(academic_years_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(grades_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(classes_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
+api_router.include_router(class_subjects_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
+api_router.include_router(question_bank_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(subjects_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(syllabus_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(teachers_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
@@ -144,6 +149,7 @@ api_router.include_router(payments_alias_router, prefix=API_V1_PREFIX, dependenc
 api_router.include_router(fee_profile_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(finance_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(finance_books_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
+api_router.include_router(finance_books_reports_router, prefix=f"{API_V1_PREFIX}/finance", dependencies=[Depends(feature_gate)])
 api_router.include_router(finance_expenses_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(finance_desk_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])
 api_router.include_router(school_admin_router, prefix=API_V1_PREFIX, dependencies=[Depends(feature_gate)])

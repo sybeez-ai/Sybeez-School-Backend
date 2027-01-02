@@ -75,6 +75,7 @@ class AttendanceStatus(StrEnum):
     LATE = "LATE"
     EXCUSED = "EXCUSED"
     HALF_DAY = "HALF_DAY"
+    LEAVE = "LEAVE"
 
 
 class LeaveRequestStatus(StrEnum):
@@ -210,6 +211,7 @@ class NotificationPriority(StrEnum):
 
 class AnnouncementStatus(StrEnum):
     DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
     PUBLISHED = "PUBLISHED"
     ARCHIVED = "ARCHIVED"
 
@@ -220,6 +222,7 @@ class AudienceType(StrEnum):
     GRADE = "GRADE"
     SECTION = "SECTION"
     USER = "USER"
+    STUDENT = "STUDENT"
 
 
 class ConversationType(StrEnum):

@@ -217,4 +217,5 @@ class TodayScheduleOut(BaseModel):
     student_id: UUID | None = None
     student_name: str | None = None
     class_name: str | None = None
+    timezone: str | None = None
     items: list[TodayItemOut]

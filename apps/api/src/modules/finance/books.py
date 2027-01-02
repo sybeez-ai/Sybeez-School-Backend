@@ -175,6 +175,15 @@ class PurchaseIn(BaseModel):
     approve: bool = False
 
 
+class TransactionIn(BaseModel):
+    date: date
+    label: str = Field(min_length=2, max_length=500)
+    type: str = Field(pattern="^(income|expense|payroll)$")
+    amount: Decimal = Field(gt=0)
+    account: str | None = None
+    category: str | None = None
+
+
 class AssetIn(BaseModel):
     name: str = Field(min_length=2, max_length=200)
     acquired_on: date | None = None
@@ -195,7 +204,7 @@ def _row(obj) -> dict:
 
 
 class Books:
-    def __init__(self, db: AsyncSession, school_id: UUID, user_id: UUID):
+    def __init__(self, db: AsyncSession, school_id: UUID, user_id: UUID | None):
         self.db = db
         self.school_id = school_id
         self.user_id = user_id
@@ -292,6 +301,50 @@ class Books:
         body["lines"] = [_row(line) for line in lines]
         return body
 
+    async def create_transaction(self, data: TransactionIn) -> dict:
+        """Post a balanced 2-line journal entry for an income, expense, or payroll transaction."""
+        await self.ensure_chart()
+        amt = _money(data.amount)
+        settlement_code = "1000" if (data.account or "").strip().lower() == "cash" else "1010"
+        if data.type == "income":
+            lines = [
+                LineIn(account_code=settlement_code, debit=amt, credit=Decimal("0"), narration=data.label),
+                LineIn(account_code="4900", debit=Decimal("0"), credit=amt, narration=data.label),
+            ]
+        elif data.type == "payroll":
+            lines = [
+                LineIn(account_code="5100", debit=amt, credit=Decimal("0"), narration=data.label),
+                LineIn(account_code=settlement_code, debit=Decimal("0"), credit=amt, narration=data.label),
+            ]
+        else:
+            lines = [
+                LineIn(account_code="5200", debit=amt, credit=Decimal("0"), narration=data.label),
+                LineIn(account_code=settlement_code, debit=Decimal("0"), credit=amt, narration=data.label),
+            ]
+        journal = await self.create_journal(
+            JournalIn(
+                entry_date=data.date,
+                narration=data.label.strip(),
+                reference=data.category.strip() if data.category else None,
+                lines=lines,
+                post=True,
+            )
+        )
+        return {
+            "id": journal["id"],
+            "journal_id": journal["id"],
+            "date": str(data.date),
+            "label": data.label.strip(),
+            "narration": data.label.strip(),
+            "type": data.type,
+            "amount": str(amt),
+            "account": data.account.strip() if data.account else ("Bank" if settlement_code == "1010" else "Cash"),
+            "account_code": "4900" if data.type == "income" else ("5100" if data.type == "payroll" else "5200"),
+            "account_name": "Other income" if data.type == "income" else ("Salary" if data.type == "payroll" else "Purchases"),
+            "status": "POSTED",
+            "category": data.category,
+        }
+
     async def transactions(self) -> list[dict]:
         """Posted journal lines, the books view of money that has been recorded."""
         rows = (
@@ -304,18 +357,40 @@ class Books:
                 .limit(300)
             )
         ).all()
-        return [
-            {
-                "date": str(entry.entry_date),
-                "account_code": account.code,
-                "account_name": account.name,
-                "debit": str(line.debit),
-                "credit": str(line.credit),
-                "narration": line.narration or entry.narration,
-                "journal_id": str(entry.id),
-            }
-            for line, entry, account in rows
-        ]
+        out: list[dict] = []
+        for line, entry, account in rows:
+            acct_type = (account.account_type or "").upper()
+            if acct_type == "INCOME" or account.code.startswith("4"):
+                txn_type = "income"
+                amount = line.credit if line.credit > 0 else line.debit
+            elif account.code == "5100":
+                txn_type = "payroll"
+                amount = line.debit if line.debit > 0 else line.credit
+            elif acct_type == "EXPENSE" or account.code.startswith("5"):
+                txn_type = "expense"
+                amount = line.debit if line.debit > 0 else line.credit
+            else:
+                txn_type = "journal"
+                amount = line.debit if line.debit > 0 else line.credit
+            narration = line.narration or entry.narration
+            out.append(
+                {
+                    "id": str(line.id),
+                    "date": str(entry.entry_date),
+                    "label": narration,
+                    "type": txn_type,
+                    "amount": str(amount),
+                    "account": f"{account.code} {account.name}",
+                    "status": entry.status,
+                    "account_code": account.code,
+                    "account_name": account.name,
+                    "debit": str(line.debit),
+                    "credit": str(line.credit),
+                    "narration": narration,
+                    "journal_id": str(entry.id),
+                }
+            )
+        return out
 
     async def fee_ledger(self) -> list[dict]:
         rows = (
@@ -525,6 +600,12 @@ async def create_journal(body: JournalIn, svc: Annotated[FinanceService, Depends
 async def list_transactions(svc: Annotated[FinanceService, Depends(_svc)]):
     assert_finance(svc.role, "ledger.read")
     return await _books(svc).transactions()
+
+
+@router.post("/transactions", status_code=201)
+async def create_transaction(body: TransactionIn, svc: Annotated[FinanceService, Depends(_svc)]):
+    assert_finance(svc.role, "expense.approve")
+    return await _books(svc).create_transaction(body)
 
 
 @router.get("/fee-ledger")

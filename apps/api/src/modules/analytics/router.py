@@ -17,6 +17,7 @@ from src.modules.analytics.schemas import (
     AnalyticsSettingsUpdate,
 )
 from src.modules.analytics.heatmap import class_heatmap
+from src.modules.analytics.insights import InsightsService
 from src.modules.analytics.service import AnalyticsService
 from src.shared.enums import UserRole
 
@@ -37,6 +38,7 @@ def _filters(
     exam_id: UUID | None = None,
     from_date: date | None = Query(None, alias="from"),
     to_date: date | None = Query(None, alias="to"),
+    term: str | None = None,
 ) -> AnalyticsFilters:
     return AnalyticsFilters(
         academic_year_id=academic_year_id,
@@ -46,6 +48,7 @@ def _filters(
         exam_id=exam_id,
         from_date=from_date,
         to_date=to_date,
+        term=term,
     )
 
 
@@ -54,7 +57,60 @@ async def analytics_health(_: Annotated[CurrentUser, Depends(require_permission(
     return {"module": "analytics", "status": "ok"}
 
 
+@router.get("/insights/dashboard")
+async def insights_dashboard(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    f: Annotated[AnalyticsFilters, Depends(_filters)],
+):
+    return await InsightsService(db).dashboard(_sid(user), f)
+
+
+@router.get("/insights/progress")
+async def insights_progress(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    f: Annotated[AnalyticsFilters, Depends(_filters)],
+):
+    return await InsightsService(db).progress(_sid(user), f)
+
+
+@router.get("/insights/progress/students/{student_id}")
+async def insights_student(
+    student_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    f: Annotated[AnalyticsFilters, Depends(_filters)],
+):
+    return await InsightsService(db).student(_sid(user), student_id, f)
+
+
+@router.get("/insights/heatmap")
+async def insights_heatmap(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    f: Annotated[AnalyticsFilters, Depends(_filters)],
+    mode: str = "class_subject",
+):
+    return await InsightsService(db).heatmap(_sid(user), f, mode=mode)
+
+
+@router.get("/insights/heatmap/cell")
+async def insights_heatmap_cell(
+    section_id: UUID,
+    column_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
+    f: Annotated[AnalyticsFilters, Depends(_filters)],
+    mode: str = "class_subject",
+):
+    return await InsightsService(db).heatmap_cell(
+        _sid(user), f, section_id=section_id, mode=mode, column_id=column_id
+    )
+
+
 @router.get("/overview")
+
 async def overview(
     db: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[CurrentUser, Depends(require_roles(UserRole.SCHOOL_ADMIN))],
@@ -189,6 +245,28 @@ async def class_detail(
     return await svc.class_detail(_sid(user), section_id, f)
 
 
+async def _visible_analytics(db: AsyncSession, user: CurrentUser, data):
+    # Parent and student analytics must respect the school's fees feature switch,
+    # and student analytics must also respect allow_student_view_fees.
+    if user.role.value in (UserRole.STUDENT.value, UserRole.PARENT.value) and data.fees_outstanding is not None:
+        from src.modules.features import service as feature_service
+
+        fees_access = await feature_service.access_for(db, _sid(user), ["fees"])
+        if not fees_access.enabled:
+            return data.model_copy(update={"fees_outstanding": None})
+        if user.role.value == UserRole.STUDENT.value:
+            from src.db.models.fee import FeeSettings
+
+            allowed = (
+                await db.execute(
+                    select(FeeSettings.allow_student_view_fees).where(FeeSettings.school_id == _sid(user))
+                )
+            ).scalar_one_or_none()
+            if not allowed:
+                return data.model_copy(update={"fees_outstanding": None})
+    return data
+
+
 @router.get("/students/{student_id}")
 async def student_analytics(
     student_id: UUID,
@@ -208,7 +286,7 @@ async def student_analytics(
 ):
     svc = AnalyticsService(db)
     await svc.assert_student_access(_sid(user), user.id, user.role.value, student_id)
-    return await svc.student(_sid(user), student_id, f)
+    return await _visible_analytics(db, user, await svc.student(_sid(user), student_id, f))
 
 
 @router.get("/me")
@@ -225,7 +303,7 @@ async def my_analytics(
         return await svc.teacher(_sid(user), user.id, f)
     if user.role.value == UserRole.PARENT.value:
         kids = await svc._linked_children(_sid(user), user.id)
-        return [await svc.student(_sid(user), kid, f) for kid in kids]
+        return [await _visible_analytics(db, user, await svc.student(_sid(user), kid, f)) for kid in kids]
     st = (
         await db.execute(
             select(Student).where(Student.school_id == _sid(user), Student.user_id == user.id)
@@ -233,7 +311,7 @@ async def my_analytics(
     ).scalar_one_or_none()
     if not st:
         raise ForbiddenError("Student profile required")
-    return await svc.student(_sid(user), st.id, f)
+    return await _visible_analytics(db, user, await svc.student(_sid(user), st.id, f))
 
 
 @router.get("/settings", response_model=AnalyticsSettingsOut)

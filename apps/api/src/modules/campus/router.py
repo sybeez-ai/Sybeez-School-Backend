@@ -19,7 +19,7 @@ from src.shared.enums import UserRole
 
 Reader = Annotated[
     CurrentUser,
-    Depends(require_roles(UserRole.SCHOOL_ADMIN, UserRole.TEACHER, UserRole.STUDENT, UserRole.PARENT)),
+    Depends(require_roles(UserRole.SCHOOL_ADMIN, UserRole.TEACHER, UserRole.STUDENT, UserRole.PARENT, UserRole.STAFF)),
 ]
 
 

@@ -1109,6 +1109,12 @@ def approval_transition(
         if status != "PAID":
             raise ValueError("Lock a run only after it is paid")
         return "LOCKED"
+    if action == "UNLOCK":
+        if status != "LOCKED":
+            raise ValueError("Only a locked run can be unlocked")
+        if not actor_can_approve:
+            raise ValueError("You cannot unlock payroll")
+        return "PAID"
     if action == "CANCEL":
         if status not in {"DRAFT", "REJECTED", "PENDING_APPROVAL"}:
             raise ValueError("Cancel a run only before it is approved")

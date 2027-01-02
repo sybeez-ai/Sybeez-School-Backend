@@ -76,7 +76,19 @@ class AuthService:
 
     async def _active_memberships(self, user_id: UUID) -> list[SchoolMembership]:
         rows = await self.repo.list_memberships(user_id)
-        return [row for row in rows if row.status == MembershipStatus.ACTIVE.value]
+        active: list[SchoolMembership] = []
+        suspended_only = False
+        for row in rows:
+            if row.status != MembershipStatus.ACTIVE.value:
+                continue
+            school = await self.db.get(School, row.school_id)
+            if school is not None and school.status in ("SUSPENDED", "ARCHIVED"):
+                suspended_only = True
+                continue
+            active.append(row)
+        if not active and suspended_only:
+            raise ForbiddenError("This school account is currently suspended. Contact Sybeez support.")
+        return active
 
     async def _platform_staff(self, user_id: UUID):
         from src.db.models import PlatformStaff

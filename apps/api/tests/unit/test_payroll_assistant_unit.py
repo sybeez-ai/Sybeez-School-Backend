@@ -33,6 +33,18 @@ def test_masks_pan_and_bank_numbers():
     assert "ABCDE1234F" not in redact_text("PAN ABCDE1234F account 123456789012")
 
 
+def test_preserves_uuids_while_masking_surrounding_sensitive_data():
+    employee_id = "550e8400-e29b-41d4-a716-123456789012"
+    upper_id = employee_id.upper()
+    text = f"Employee {employee_id}; PAN ABCDE1234F; account 123456789012; again {upper_id}."
+    assert redact_text(text) == f"Employee {employee_id}; PAN ******234F; account ********9012; again {upper_id}."
+    assert mask_payload({"employees": [{"id": employee_id}], "pan": employee_id}) == {
+        "employees": [{"id": employee_id}],
+        "pan": mask_pan(employee_id),
+    }
+    assert "123456789012" not in redact_text("account-123456789012")
+
+
 def test_local_planner_reads_navigates_and_proposes():
     assert plan_local([{"role": "user", "content": "what is pending"}])[0].name == "list_pending"
     assert plan_local([{"role": "user", "content": "statutory dues"}])[0].name == "get_statutory_dues"

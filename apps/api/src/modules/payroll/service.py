@@ -1467,10 +1467,10 @@ class PayrollService(PayrollFlow):
         return {"run": run, "payslips": detailed}
 
     async def transition(self, run_id: UUID, action: str, reason: str | None) -> PayrollRun:
-        roles = APPROVE if action in {"approve", "reject"} else PREPARE
+        roles = APPROVE if action in {"approve", "reject", "unlock"} else PREPARE
         held = await self._allow(roles)
         run = await self._run(run_id)
-        if run.run_kind != "STATUTORY" and action != "lock":
+        if run.run_kind != "STATUTORY" and action not in {"lock", "unlock"}:
             raise AppError("This action applies to a statutory payroll run", status_code=422)
         if action in {"approve", "reject"} and UserRole.AUDITOR.value in held and held.isdisjoint(APPROVE - {UserRole.AUDITOR.value}):
             raise ForbiddenError("Auditors cannot decide payroll")
@@ -1508,6 +1508,12 @@ class PayrollService(PayrollFlow):
         elif action == "lock":
             run.locked_at = _now()
             run.approval_status = "LOCKED"
+            await self._post_salary_journal(run)
+        elif action == "unlock":
+            if not reason or len(reason.strip()) < 3:
+                raise AppError("A reason is required to unlock a payroll run", status_code=422)
+            run.locked_at = None
+            run.approval_status = "PAID"
         elif action == "cancel":
             if not reason:
                 raise AppError("A reason is required to cancel a payroll run", status_code=422)
@@ -1518,6 +1524,49 @@ class PayrollService(PayrollFlow):
         await self.db.flush()
         await self.db.refresh(run)
         return run
+
+    async def _post_salary_journal(self, run: PayrollRun) -> None:
+        from src.db.models.books import JournalEntry
+        from src.modules.finance.books import Books, JournalIn, LineIn
+
+        ref = f"PAYROLL-{str(run.id)[:8].upper()}"
+        existing = (
+            await self.db.execute(
+                select(JournalEntry.id)
+                .where(JournalEntry.school_id == self.school_id, JournalEntry.reference == ref)
+                .limit(1)
+            )
+        ).first()
+        if existing:
+            return
+        slips = list(
+            (await self.db.execute(select(PayrollPayslip).where(PayrollPayslip.payroll_run_id == run.id))).scalars()
+        )
+        active = [s for s in slips if s.status != "CANCELLED"]
+        total_gross = sum((Decimal(s.gross_amount or Decimal('0')) for s in active), Decimal('0'))
+        total_net = sum((Decimal(s.net_amount or Decimal('0')) for s in active), Decimal('0'))
+        if total_gross <= Decimal('0'):
+            return
+        total_ded = Decimal(total_gross - total_net)
+        narration = f"Salary journal for {run.label}"
+        lines = [
+            LineIn(account_code="5100", debit=total_gross, credit=Decimal('0'), narration=narration),
+        ]
+        if total_net > Decimal('0'):
+            lines.append(LineIn(account_code="1010", debit=Decimal('0'), credit=total_net, narration="Net salary bank disbursement"))
+        if total_ded > Decimal('0'):
+            lines.append(LineIn(account_code="2000", debit=Decimal('0'), credit=total_ded, narration="Statutory & payroll deductions payable"))
+        books = Books(self.db, self.school_id, self.actor_id)
+        await books.ensure_chart()
+        await books.create_journal(
+            JournalIn(
+                entry_date=run.pay_date or run.period_end or date.today(),
+                narration=narration,
+                reference=ref,
+                post=True,
+                lines=lines,
+            )
+        )
 
     async def _publish_run(self, run: PayrollRun, settings: PayrollSchoolSettings, reason: str) -> None:
         school = await self.db.get(School, self.school_id)

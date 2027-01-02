@@ -395,6 +395,42 @@ class IntelligenceService:
             year_id = row.academic_year_id
             by_subject.setdefault(row.subject_id, {})[row.metric] = row.value
 
+        # If the school has not stored progress metrics for a subject, derive
+        # them from results that have already been published to the student.
+        from src.db.models import ExamSubject, Result
+
+        published = (
+            select(Result.id)
+            .where(
+                Result.school_id == school_id,
+                Result.student_id == student_id,
+                Result.exam_id == StudentMark.exam_id,
+                Result.is_published.is_(True),
+            )
+            .exists()
+        )
+        mark_rows = (
+            await self.db.execute(
+                select(ExamSubject.subject_id, StudentMark.obtained_marks, StudentMark.max_marks)
+                .join(ExamSubject, ExamSubject.id == StudentMark.exam_subject_id)
+                .where(
+                    StudentMark.school_id == school_id,
+                    StudentMark.student_id == student_id,
+                    ExamSubject.school_id == school_id,
+                    StudentMark.obtained_marks.is_not(None),
+                    StudentMark.max_marks > 0,
+                    published,
+                )
+            )
+        ).all()
+        derived: dict[UUID, list[float]] = {}
+        for mark_subject, obtained, maximum in mark_rows:
+            if obtained is not None and maximum:
+                derived.setdefault(mark_subject, []).append(float(obtained) / float(maximum) * 100)
+        for mark_subject, values in derived.items():
+            if mark_subject not in by_subject:
+                by_subject[mark_subject] = {"exam_avg": round(sum(values) / len(values), 2)}
+
         # Build subject breakdown
         subject_breakdown: list[SubjectProgressOut] = []
         for sid, metrics in by_subject.items():
